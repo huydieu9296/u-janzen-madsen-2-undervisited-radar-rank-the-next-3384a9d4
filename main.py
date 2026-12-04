@@ -2,8 +2,8 @@
 """Undervisited Radar — rank the next Roblox breakout.
 
 Reads one snapshot of Roblox game records from /input/<id>.in and writes a
-ranked shortlist of at most 10 eligible game ids (visits < 25,000) to
-/output/<id>.out. Pure standard library, deterministic, no network.
+ranked shortlist of eligible game ids (visits < 25,000) to /output/<id>.out.
+Pure standard library, deterministic, no network.
 
 Method (fitted on the 12 public practice snapshots, whose breakouts and
 30-day outcomes the kit ships):
@@ -15,19 +15,34 @@ Method (fitted on the 12 public practice snapshots, whose breakouts and
     established games. mu is an OLS fit; the two regimes differ sharply
     (new games live or die on favorites rate; established games on the
     shape of their growth curve).
+  * The new-game fit is ridge-shrunk (lambda 1.0, unstandardised): with
+    only 327 new games over 12 weekly drift values, the raw OLS fit
+    over-trusts the week drift (coefficient 14.3) and the launch slope;
+    shrinkage leaves the honest signals standing and lifts the
+    leave-one-snapshot-out score.
+  * The established fit drops two near-noise signals, session length and
+    log days since release (partial correlations with the outcome near
+    0.1 and 0.0 once slope is controlled; dropping them leaves the fit
+    quality unchanged and lifts the leave-one-snapshot-out score).
+    Session length still enters through the slope-times-session term.
   * P(breakout) = P(R >= (100000 - visits) / level) under that normal.
   * Week kind is read off the platform: the median log-slope of the
-    established games (visits >= 25,000). In no-breakout weeks it sits
-    near -0.023 while quiet weeks sit near -0.005, so a week drifting
-    below -0.017 is answered with an empty list (any pick scores 0 there).
-  * Picks are the games with P >= 0.12, best first, at most 10. The first
-    pick is nearly free (an empty list scores 0 whenever anything broke
-    out), so it needs only P >= 0.05; an empty list is written only when
-    even the best game is below 0.05.
+    established games (visits >= 25,000). Viral weeks drift near +0.027,
+    normal weeks near 0, quiet weeks near -0.005 to -0.012, no-breakout
+    weeks near -0.022 to -0.025. A week drifting below -0.017 is answered
+    with an empty list (any pick scores 0 there).
+  * How many to list depends on the kind, because the score divides by
+    the ranks up to max(picks, breakouts): quiet weeks hold 2-4 breakouts
+    so a third pick usually only grows the divisor (list 2), normal weeks
+    hold 4-8 (list 4), viral weeks hold 11-18 (list 10). Picks are the
+    games with P above the kind's floor, best first. The first pick is
+    nearly free (an empty list scores 0 whenever anything broke out), so
+    it needs only P >= 0.05; an empty list is written only when even the
+    best game is below 0.05.
 
 Local validation on the 12 practice snapshots (leave-one-snapshot-out):
-11 of 12 pass the dev bar of 0.4 (the 12th scores 0.24); all three
-no-breakout weeks are answered empty. The brief's example answers ["g114"].
+11 of 12 pass the dev bar of 0.4 (the 12th, p06, scores 0.393, a hair
+under the bar); the brief's example answers ["g114"].
 """
 
 import json
@@ -37,30 +52,28 @@ import statistics
 import sys
 from glob import glob
 
-# --- fitted model (OLS on log 30-day/level ratio, all 12 practice snapshots) ---
-NEW_FEATS = ["slope_d", "fav_rate", "sess", "log_level", "drift", "spike", "nz"]
-NEW_BETA = [4.164158086699848, 10.128842286638333, 4.743367439619006,
-            0.028338659126225872, -0.18535160578405588, 14.312524814353925,
-            0.8149851422505539, -0.14877045743968684]
-NEW_SD = 0.8348416265798225
+# --- fitted model (OLS on log 30-day/level ratio, all 12 practice snapshots;
+# --- new regime ridge-shrunk, lambda 1.0) ---
+NEW_FEATS = ['slope_d', 'fav_rate', 'sess', 'log_level', 'drift', 'spike', 'nz']
+NEW_BETA = [4.388619298693317, 3.682448698513898, 0.8894054468640001, 0.03680928384191218, -0.20621431987784153, 1.4923765198988665, 0.4522194493254034, -0.15333171131458717]
+NEW_SD = 0.9274021365083575
 
-OLD_FEATS = ["slope_d", "slope_cap", "slope_sq", "slope7_d", "fav_rate", "sess",
-             "log_days", "nz", "rec_prior", "spike", "last_vs_level", "drift",
-             "slope_x_fav", "slope_x_sess", "log_level", "trend_r2"]
-OLD_BETA = [3.30669641377821, -13.187104274769762, 21.49038803195079,
-            2.2885376292515978, -1.4309403308755306, 1.5317579641472885,
-            0.005696875464501258, -0.08376401210005689, 0.06859079750374628,
-            -0.06172490788236025, -0.7035622740412527, 0.6581318786495648,
-            6.249359393979708, 3.259030567957651, 0.11293021185387744,
-            -0.060686826153778545, 0.042950914130283735]
-OLD_SD = 0.603215532244656
+OLD_FEATS = ['slope_d', 'slope_cap', 'slope_sq', 'slope7_d', 'fav_rate', 'nz', 'rec_prior', 'spike', 'last_vs_level', 'drift', 'slope_x_fav', 'slope_x_sess', 'log_level', 'trend_r2']
+OLD_BETA = [3.0995025999728694, -10.117696625287078, 17.303390899519933, -1.221767185684354, -1.2667567293574187, 2.4346719569206203, 0.04935364105709894, -0.0453822893102904, -0.6280847831959571, 0.7699707564202288, 7.0091400694201, 3.3445182760869336, 0.18292082459053147, -0.03518821801139227, 0.13622353391187758]
+OLD_SD = 0.6199305736704134
 
-TAU = 0.12          # include a game while P(breakout) >= TAU (ranks 2-10)
+TAU_QUIET = 0.03    # include while P >= this (ranks 2+, quiet weeks)
+TAU_NORMAL = 0.05   # include while P >= this (ranks 2+, normal weeks)
+TAU_VIRAL = 0.02    # include while P >= this (ranks 2+, viral weeks)
 TAU_FIRST = 0.05    # the first pick is nearly free (an empty list scores 0
                     # whenever anything broke out), so it needs only P >= 0.05
-TAU_EMPTY = 0.05    # write [] only when even the best game is below this;
-                    # no-breakout weeks are caught by the drift rule instead
 DRIFT_CUT = -0.017  # week drift below this -> no-breakout week -> []
+DRIFT_VIRAL = 0.015  # week drift above this -> viral week (11-18 breakouts)
+DRIFT_QUIET = -0.002  # week drift below this -> quiet week (2-4 breakouts)
+MAX_QUIET = 2       # quiet weeks hold 2-4 breakouts; a third pick usually
+                    # only grows the score's divisor
+MAX_NORMAL = 4      # normal weeks hold 4-8 breakouts
+MAX_VIRAL = 10      # viral weeks hold 11-18 breakouts; list the full 10
 TARGET = 100000
 ELIGIBLE_UNDER = 25000
 
@@ -180,6 +193,12 @@ def rank_snapshot(snapshot):
     drift = week_drift(games)
     if drift < DRIFT_CUT:
         return []
+    if drift > DRIFT_VIRAL:
+        tau, max_picks = TAU_VIRAL, MAX_VIRAL
+    elif drift < DRIFT_QUIET:
+        tau, max_picks = TAU_QUIET, MAX_QUIET
+    else:
+        tau, max_picks = TAU_NORMAL, MAX_NORMAL
     scored = []
     for g in games:
         feats = game_features(g, drift)
@@ -188,11 +207,11 @@ def rank_snapshot(snapshot):
             scored.append((p, str(g.get("id"))))
     # Best first; id breaks ties so the bytes are identical every run.
     scored.sort(key=lambda t: (-t[0], t[1]))
-    if not scored or scored[0][0] < TAU_EMPTY:
+    if not scored or scored[0][0] < TAU_FIRST:
         return []
-    picks = [scored[0][1]] if scored[0][0] >= TAU_FIRST else []
-    picks += [gid for p, gid in scored[1:] if p >= TAU]
-    return picks[:10]
+    picks = [scored[0][1]]
+    picks += [gid for p, gid in scored[1:] if p >= tau]
+    return picks[:max_picks]
 
 
 def process(in_path, out_path):
