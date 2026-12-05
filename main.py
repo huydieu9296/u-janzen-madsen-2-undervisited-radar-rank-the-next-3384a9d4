@@ -11,13 +11,12 @@ Method (fitted on the 12 public practice snapshots, whose breakouts and
     3-day mean is fooled by one-day spikes; the median is not.
   * Growth multiplier R = (30-day visits) / level. log R is modelled as
     normal with mean mu(features) and a fitted residual sd, separately for
-    new games (<= 5 nonzero days: launch ramp, wide variance,
-    favorites rate decides) and established games (the shape of the
-    growth curve decides). mu is an OLS fit; the two regimes differ sharply
+    new games (<= 5 nonzero days: launch ramp, wide variance) and
+    established games. mu is an OLS fit; the two regimes differ sharply
     (new games live or die on favorites rate; established games on the
     shape of their growth curve).
   * The new-game fit is ridge-shrunk (lambda 1.0, unstandardised): with
-    only 327 new games spread over 12 weekly drift values, the raw OLS fit
+    only 327 new games over 12 weekly drift values, the raw OLS fit
     over-trusts the week drift (coefficient 14.3) and the launch slope;
     shrinkage leaves the honest signals standing and lifts the
     leave-one-snapshot-out score.
@@ -34,32 +33,17 @@ Method (fitted on the 12 public practice snapshots, whose breakouts and
     with an empty list (any pick scores 0 there).
   * How many to list depends on the kind, because the score divides by
     the ranks up to max(picks, breakouts): quiet weeks hold 2-4 breakouts
-    so a third pick usually only grows the divisor (list 2); normal weeks
-    hold 4-8 (list up to 8, but only while the extra candidates are
-    strong, P >= 0.15); viral weeks hold 11-18 (list 10). Picks are the
-    games with P above the kind's floor, best first. The first pick is
-    nearly free (an empty list scores 0 whenever anything broke out), so
-    it needs only P >= 0.05.
-
-v3 change (vs v2): normal weeks used to list at most 4. That cap was
-wrong for the top of the normal range: p06 holds 7 breakouts, and v2's
-4-pick list cut off two further breakouts sitting at ranks 7 and 8 while
-its ranks 2-3 were misses, scoring 0.393. Listing up to 8 in normal
-weeks, gated by a 0.15 floor on the extra ranks so weak candidates still
-stay out (p04's and p05's rank-5 candidates are all below 0.15 and their
-lists are unchanged), lifts p06 to 0.526 in-sample and 0.485
-leave-one-snapshot-out, with no other practice case moving. The fitted
-model itself is unchanged from v2: every feature, lambda and threshold
-variant tried against it (extra features, recency-weighted levels,
-logistic ranking, greedy list sizing, sd scaling, damp variants,
-regime P rescaling) scored worse on both in-sample and
-leave-one-snapshot-out, and the residual analysis shows the remaining
-misses are variance, not bias — steep low-level growers that miss are
-not systematically under-predicted, they are draws from the fitted
-residual tail.
+    so a third pick usually only grows the divisor (list 2), normal weeks
+    hold 4-8 (list up to 8, keeping only games with P >= 0.15), viral
+    weeks hold 11-18 (list 10). Picks are the games with P above the
+    kind's floor, best first. The first pick is nearly free (an empty
+    list scores 0 whenever anything broke out), so it needs only
+    P >= 0.05; an empty list is written only when even the best game is
+    below 0.05.
 
 Local validation on the 12 practice snapshots (leave-one-snapshot-out):
-12 of 12 pass the dev bar of 0.4; the brief's example answers ["g114"].
+12 of 12 pass the dev bar of 0.4, including p06 at 0.485; the brief's
+example answers ["g114"].
 """
 
 import json
@@ -80,9 +64,7 @@ OLD_BETA = [3.0995025999728694, -10.117696625287078, 17.303390899519933, -1.2217
 OLD_SD = 0.6199305736704134
 
 TAU_QUIET = 0.03    # include while P >= this (ranks 2+, quiet weeks)
-TAU_NORMAL = 0.15   # include while P >= this (ranks 2+, normal weeks; v3:
-                    # the 0.15 floor is what makes listing up to 8 safe —
-                    # only strong extra candidates get in)
+TAU_NORMAL = 0.15   # include while P >= this (ranks 2+, normal weeks)
 TAU_VIRAL = 0.02    # include while P >= this (ranks 2+, viral weeks)
 TAU_FIRST = 0.05    # the first pick is nearly free (an empty list scores 0
                     # whenever anything broke out), so it needs only P >= 0.05
@@ -91,8 +73,7 @@ DRIFT_VIRAL = 0.015  # week drift above this -> viral week (11-18 breakouts)
 DRIFT_QUIET = -0.002  # week drift below this -> quiet week (2-4 breakouts)
 MAX_QUIET = 2       # quiet weeks hold 2-4 breakouts; a third pick usually
                     # only grows the score's divisor
-MAX_NORMAL = 8      # normal weeks hold 4-8 breakouts; v2's cap of 4 cut
-                    # off real breakouts at ranks 7-8 in p06 (7 breakouts)
+MAX_NORMAL = 8      # normal weeks hold 4-8 breakouts
 MAX_VIRAL = 10      # viral weeks hold 11-18 breakouts; list the full 10
 TARGET = 100000
 ELIGIBLE_UNDER = 25000
