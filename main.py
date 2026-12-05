@@ -189,17 +189,44 @@ def p_breakout(game, feats):
     return 1.0 - _phi((math.log(need) - mu) / sd)
 
 
+def _week_plan(drift):
+    """(tau, max_picks) for a week of the given platform drift.
+
+    Viral weeks hold 11-18 breakouts, so list the full 10 at a low floor;
+    quiet weeks hold 2-4, so a third pick usually only grows the score's
+    divisor; normal weeks hold 4-8, so list up to 8 but only games the
+    model is actually confident about. A week drifting below DRIFT_CUT
+    is a no-breakout week: no plan at all.
+    """
+    if drift < DRIFT_CUT:
+        return None
+    if drift > DRIFT_VIRAL:
+        return TAU_VIRAL, MAX_VIRAL
+    if drift < DRIFT_QUIET:
+        return TAU_QUIET, MAX_QUIET
+    return TAU_NORMAL, MAX_NORMAL
+
+
+def _take_picks(scored, tau, max_picks):
+    """Picks from a best-first (P, id) list: the first pick is nearly free
+    (an empty list scores 0 whenever anything broke out), so it needs
+    only P >= TAU_FIRST; later picks need P >= tau. The list is capped
+    at max_picks, because extra picks only grow the score's divisor.
+    """
+    if not scored or scored[0][0] < TAU_FIRST:
+        return []
+    picks = [scored[0][1]]
+    picks += [gid for p, gid in scored[1:] if p >= tau]
+    return picks[:max_picks]
+
+
 def rank_snapshot(snapshot):
     games = snapshot.get("games") or []
     drift = week_drift(games)
-    if drift < DRIFT_CUT:
+    plan = _week_plan(drift)
+    if plan is None:
         return []
-    if drift > DRIFT_VIRAL:
-        tau, max_picks = TAU_VIRAL, MAX_VIRAL
-    elif drift < DRIFT_QUIET:
-        tau, max_picks = TAU_QUIET, MAX_QUIET
-    else:
-        tau, max_picks = TAU_NORMAL, MAX_NORMAL
+    tau, max_picks = plan
     scored = []
     for g in games:
         feats = game_features(g, drift)
@@ -208,11 +235,7 @@ def rank_snapshot(snapshot):
             scored.append((p, str(g.get("id"))))
     # Best first; id breaks ties so the bytes are identical every run.
     scored.sort(key=lambda t: (-t[0], t[1]))
-    if not scored or scored[0][0] < TAU_FIRST:
-        return []
-    picks = [scored[0][1]]
-    picks += [gid for p, gid in scored[1:] if p >= tau]
-    return picks[:max_picks]
+    return _take_picks(scored, tau, max_picks)
 
 
 def process(in_path, out_path):
