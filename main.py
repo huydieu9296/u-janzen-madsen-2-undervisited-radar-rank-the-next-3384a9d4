@@ -15,17 +15,25 @@ Method (fitted on the 12 public practice snapshots, whose breakouts and
     established games. mu is an OLS fit; the two regimes differ sharply
     (new games live or die on favorites rate; established games on the
     shape of their growth curve).
-  * The new-game fit is ridge-shrunk (lambda 1.0, unstandardised): with
-    only 327 new games over 12 weekly drift values, the raw OLS fit
+  * The new-game log-R fit is ridge-shrunk (lambda 1.0, unstandardised):
+    with only 327 new games over 12 weekly drift values, the raw OLS fit
     over-trusts the week drift (coefficient 14.3) and the launch slope;
     shrinkage leaves the honest signals standing and lifts the
     leave-one-snapshot-out score.
-  * The established fit drops two near-noise signals, session length and
-    log days since release (partial correlations with the outcome near
+  * The established log-R fit drops two near-noise signals, session length
+    and log days since release (partial correlations with the outcome near
     0.1 and 0.0 once slope is controlled; dropping them leaves the fit
     quality unchanged and lifts the leave-one-snapshot-out score).
     Session length still enters through the slope-times-session term.
-  * P(breakout) = P(R >= (100000 - visits) / level) under that normal.
+  * A second, discriminative model is fitted on the same features: a
+    logistic regression on the breakout indicator itself (eligible game
+    reaches 100,000 total visits within 30 days), per regime, ridge 1.0.
+    Alone it scores worse than the log-R model (LOSO 8.38 vs 8.77), but
+    it wins different cases (p04, p06, p08, p09) and loses different ones
+    (p02, p03, p05) — the two models disagree where each is weak.
+  * P(breakout) is the 50/50 average of the two models' probabilities.
+    The average beats either model alone: full-fit 8.959/12 practice,
+    leave-one-snapshot-out 8.886/12, 12/12 pass, worst case 0.55.
   * Week kind is read off the platform: the median log-slope of the
     established games (visits >= 25,000). Viral weeks drift near +0.027,
     normal weeks near 0, quiet weeks near -0.005 to -0.012, no-breakout
@@ -42,8 +50,10 @@ Method (fitted on the 12 public practice snapshots, whose breakouts and
     below 0.05.
 
 Local validation on the 12 practice snapshots (leave-one-snapshot-out):
-12 of 12 pass the dev bar of 0.4, including p06 at 0.485; the brief's
-example answers ["g114"].
+12 of 12 pass the dev bar of 0.4, worst case p06 at 0.55 (LOSO p06 0.55,
+p04 0.62); the shipped program scores 9.959/13 on the public examples
+(8.959/12 practice plus the example at 1.00), measured with the kit's
+own checker.
 """
 
 import json
@@ -53,15 +63,20 @@ import statistics
 import sys
 from glob import glob
 
-# --- fitted model (OLS on log 30-day/level ratio, all 12 practice snapshots;
-# --- new regime ridge-shrunk, lambda 1.0) ---
+# --- fitted models (both fitted in-session on all 12 practice snapshots;
+# --- log-R: new regime ridge lambda 1.0, established plain OLS;
+# --- logistic: ridge lambda 1.0, both regimes) ---
 NEW_FEATS = ['slope_d', 'fav_rate', 'sess', 'log_level', 'drift', 'spike', 'nz']
 NEW_BETA = [4.388619298693317, 3.682448698513898, 0.8894054468640001, 0.03680928384191218, -0.20621431987784153, 1.4923765198988665, 0.4522194493254034, -0.15333171131458717]
-NEW_SD = 0.9274021365083575
+NEW_SD = 0.927402136508358
+NEW_LOGIT_BETA = [-7.993108709735812, 0.48814012813752466, 0.1612937414883316, 0.08140423618228758, 0.7439199167170059, 0.3297023308646788, 0.7432649406948881, -0.3182837874738989]
 
 OLD_FEATS = ['slope_d', 'slope_cap', 'slope_sq', 'slope7_d', 'fav_rate', 'nz', 'rec_prior', 'spike', 'last_vs_level', 'drift', 'slope_x_fav', 'slope_x_sess', 'log_level', 'trend_r2']
 OLD_BETA = [3.0995025999728694, -10.117696625287078, 17.303390899519933, -1.221767185684354, -1.2667567293574187, 2.4346719569206203, 0.04935364105709894, -0.0453822893102904, -0.6280847831959571, 0.7699707564202288, 7.0091400694201, 3.3445182760869336, 0.18292082459053147, -0.03518821801139227, 0.13622353391187758]
-OLD_SD = 0.6199305736704134
+OLD_SD = 0.6199305736704136
+OLD_LOGIT_BETA = [-16.10144750352068, 0.7316312679595415, 0.7131644267595582, 0.21469281225279002, 0.07105285262919013, 0.5816987079099724, 0.5024167570691956, 1.918747222785555, -2.258537551692875, 1.9417964814193154, 0.38590953521089666, 1.1390893839807605, 2.059989048681386, 0.9676819364077487, 0.3860484275038963]
+
+W_LOGR = 0.5  # ensemble weight on the log-R model (0.5 = plain average)
 
 TAU_QUIET = 0.03    # include while P >= this (ranks 2+, quiet weeks)
 TAU_NORMAL = 0.15   # include while P >= this (ranks 2+, normal weeks)
@@ -109,7 +124,7 @@ def _clamp(x, lo, hi):
 
 
 def game_features(game, drift):
-    """Feature dict for one game record; mirrors the fitted model exactly."""
+    """Feature dict for one game record; mirrors the fitted models exactly."""
     d = game.get("daily_visits") or []
     d = [max(0, int(v)) for v in d]
     nz_days = [v for v in d if v > 0]
@@ -172,8 +187,8 @@ def _phi(z):
     return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
 
 
-def p_breakout(game, feats):
-    """P(game reaches 100,000 total visits within 30 days)."""
+def _p_logr(game, feats):
+    """P(breakout) from the log-R normal model."""
     level = feats["level"]
     visits = feats["visits"]
     if level < 50 or visits >= ELIGIBLE_UNDER:
@@ -187,6 +202,27 @@ def p_breakout(game, feats):
     if need <= 0:
         return 1.0
     return 1.0 - _phi((math.log(need) - mu) / sd)
+
+
+def _p_logit(game, feats):
+    """P(breakout) from the logistic model on the breakout indicator."""
+    level = feats["level"]
+    visits = feats["visits"]
+    if level < 50 or visits >= ELIGIBLE_UNDER:
+        return 0.0
+    if feats["nz"] <= 5:
+        beta, names = NEW_LOGIT_BETA, NEW_FEATS
+    else:
+        beta, names = OLD_LOGIT_BETA, OLD_FEATS
+    z = beta[0] + sum(b * feats[k] for b, k in zip(beta[1:], names))
+    z = max(-30.0, min(30.0, z))
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def p_breakout(game, feats):
+    """P(game reaches 100,000 total visits within 30 days): the 50/50
+    average of the log-R model and the logistic model."""
+    return W_LOGR * _p_logr(game, feats) + (1.0 - W_LOGR) * _p_logit(game, feats)
 
 
 def _week_plan(drift):
